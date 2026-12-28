@@ -49,7 +49,7 @@ RUN ARCH=$(uname -m) \
 
 # kcov (line coverage for the test binaries; used by coverage.sh and CI)
 # renovate: datasource=github-tags depName=SimonKagstrom/kcov versioning=loose
-ARG KCOV_VERSION=v43
+ARG KCOV_VERSION=v44
 RUN mkdir -p /tmp/kcov \
     && curl -fsSL "https://github.com/SimonKagstrom/kcov/archive/refs/tags/${KCOV_VERSION}.tar.gz" | tar xz -C /tmp/kcov --strip-components=1 \
     && cmake -S /tmp/kcov -B /tmp/kcov/build -DCMAKE_BUILD_TYPE=Release \
