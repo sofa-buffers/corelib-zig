@@ -21,7 +21,7 @@ env:
   # The oldest supported release: `minimum_zig_version` in build.zig.zon.
   ZIG_VERSION: 0.16.0
   # renovate: datasource=github-tags depName=SimonKagstrom/kcov versioning=loose
-  KCOV_VERSION: v43
+  KCOV_VERSION: v44
 
 # Every job below carries a `timeout-minutes`. A hung step has to fail fast and
 # say which job it was: the account's Actions concurrency is 20, so a wedged job
