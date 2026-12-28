@@ -507,7 +507,7 @@ fn expectedEventsWithSkip(arena: std.mem.Allocator, fields: []const std.json.Val
 /// `sequence` and nothing else: its contents are not declined one by one, the
 /// whole scope is.
 fn declinedCallbacks(fields: []const std.json.Value, skip: []const Id) std.EnumSet(common.Callback) {
-    var set: std.EnumSet(common.Callback) = .initEmpty();
+    var set: std.EnumSet(common.Callback) = .empty;
     var depth: u32 = 0;
     var skip_until: ?u32 = null;
     for (fields) |f| {
@@ -751,7 +751,7 @@ test "skip_ids vectors conform (whole and chunked)" {
     // The decoder-side pass: how many decodes ran through a visitor that
     // declines a callback, and which callbacks were declined at least once.
     var declined_decodes: usize = 0;
-    var declined_seen: std.EnumSet(common.Callback) = .initEmpty();
+    var declined_seen: std.EnumSet(common.Callback) = .empty;
     for (vectors) |vec| {
         const skip_json = get(vec, "skip_ids") orelse continue;
         const name = get(vec, "name").?.string;

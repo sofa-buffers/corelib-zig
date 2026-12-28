@@ -31,7 +31,7 @@ const std = @import("std");
 pub fn bitsEqual(comptime T: type, a: []const T, b: []const T) bool {
     comptime if (T != f32 and T != f64) @compileError("bitsEqual: element type must be f32 or f64");
     if (a.len != b.len) return false;
-    const U = std.meta.Int(.unsigned, @bitSizeOf(T));
+    const U = @Int(.unsigned, @bitSizeOf(T));
     var i: usize = 0;
     // Long arrays: compare a block at a time, OR-ing the lane differences, so
     // the compiler can use vector compares; one exit test per block.
@@ -56,7 +56,7 @@ const testing = std.testing;
 
 /// The reference the tests cross-check against: a plain integer bit loop.
 fn refEqual(comptime T: type, a: []const T, b: []const T) bool {
-    const U = std.meta.Int(.unsigned, @bitSizeOf(T));
+    const U = @Int(.unsigned, @bitSizeOf(T));
     if (a.len != b.len) return false;
     for (a, b) |x, y| {
         if (@as(U, @bitCast(x)) != @as(U, @bitCast(y))) return false;
@@ -64,7 +64,7 @@ fn refEqual(comptime T: type, a: []const T, b: []const T) bool {
     return true;
 }
 
-fn bits(comptime T: type, v: std.meta.Int(.unsigned, @bitSizeOf(T))) T {
+fn bits(comptime T: type, v: @Int(.unsigned, @bitSizeOf(T))) T {
     return @bitCast(v);
 }
 
@@ -106,7 +106,7 @@ test "bitsEqual: -0.0 differs from +0.0 at the first, a middle and the last inde
 
 test "bitsEqual: NaN is equal to itself only bit for bit" {
     inline for (types) |T| {
-        const U = std.meta.Int(.unsigned, @bitSizeOf(T));
+        const U = @Int(.unsigned, @bitSizeOf(T));
         const qnan: U = if (T == f32) 0x7FC00000 else 0x7FF8000000000000;
         const snan: U = if (T == f32) 0x7F800000 else 0x7FF0000000000000;
         const sign: U = @as(U, 1) << (@bitSizeOf(T) - 1);
@@ -176,7 +176,7 @@ test "bitsEqual: long arrays with exactly one differing element" {
 
 test "bitsEqual: a pseudo-random cross-check against a plain bit loop" {
     inline for (types) |T| {
-        const U = std.meta.Int(.unsigned, @bitSizeOf(T));
+        const U = @Int(.unsigned, @bitSizeOf(T));
         var prng = std.Random.DefaultPrng.init(0x636);
         const rnd = prng.random();
         var a: [130]T = undefined;

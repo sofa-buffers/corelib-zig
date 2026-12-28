@@ -28,8 +28,9 @@ port.
 
 ### Requirements
 
-**Zig 0.16.0 or newer.** No OS assumptions in the library itself; the benchmark
-tools use the Linux process-CPU clock.
+**Zig 0.16 or 0.17.** The same sources build on both: 0.16.0 is the minimum, and
+CI runs the suite on it and on the newest release. No OS assumptions in the
+library itself; the benchmark tools use the Linux process-CPU clock.
 
 Add the package to your project and wire up the `sofab` module:
 

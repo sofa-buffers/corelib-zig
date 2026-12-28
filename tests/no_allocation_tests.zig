@@ -45,17 +45,40 @@ fn mentionsAllocator(comptime T: type) bool {
     return comptime walk(T, &.{});
 }
 
+// Zig 0.17 turned the reflection types into struct-of-arrays; these three read
+// either shape, so the walk below is the same on 0.16.
+fn fieldTypes(comptime info: anytype) []const type {
+    if (@hasField(@TypeOf(info), "field_types")) return info.field_types;
+    var out: []const type = &.{};
+    for (info.fields) |f| out = out ++ [_]type{f.type};
+    return out;
+}
+
+fn paramTypes(comptime info: anytype) []const ?type {
+    if (@hasField(@TypeOf(info), "param_types")) return info.param_types;
+    var out: []const ?type = &.{};
+    for (info.params) |p| out = out ++ [_]?type{p.type};
+    return out;
+}
+
+fn declNames(comptime info: anytype) []const [:0]const u8 {
+    if (@hasField(@TypeOf(info), "decl_names")) return info.decl_names;
+    var out: []const [:0]const u8 = &.{};
+    for (info.decls) |d| out = out ++ [_][:0]const u8{d.name};
+    return out;
+}
+
 fn walk(comptime T: type, comptime seen: []const type) bool {
     if (T == std.mem.Allocator) return true;
     inline for (seen) |s| if (s == T) return false;
     const next = seen ++ [_]type{T};
     return switch (@typeInfo(T)) {
         .@"struct" => |info| blk: {
-            inline for (info.fields) |f| if (comptime walk(f.type, next)) break :blk true;
+            inline for (comptime fieldTypes(info)) |F| if (comptime walk(F, next)) break :blk true;
             break :blk false;
         },
         .@"union" => |info| blk: {
-            inline for (info.fields) |f| if (comptime walk(f.type, next)) break :blk true;
+            inline for (comptime fieldTypes(info)) |F| if (comptime walk(F, next)) break :blk true;
             break :blk false;
         },
         .array => |info| walk(info.child, next),
@@ -65,7 +88,7 @@ fn walk(comptime T: type, comptime seen: []const type) bool {
         // pointer to the caller's bytes is not, and `u8` walks to false.
         .pointer => |info| walk(info.child, next),
         .@"fn" => |info| blk: {
-            inline for (info.params) |p| if (p.type) |pt| {
+            inline for (comptime paramTypes(info)) |P| if (P) |pt| {
                 if (comptime walk(pt, next)) break :blk true;
             };
             break :blk if (info.return_type) |rt| walk(rt, next) else false;
@@ -108,11 +131,11 @@ test "no codec entry point takes or returns an allocator (§6.6.4, the read)" {
     // visitor and the sink are the *caller's*, and what they do with their own
     // memory is §6.6.1's business, not this section's.
     inline for (.{ sofab.OStream, sofab.IStream }) |Codec| {
-        inline for (@typeInfo(Codec).@"struct".decls) |d| {
-            const F = @TypeOf(@field(Codec, d.name));
+        inline for (comptime declNames(@typeInfo(Codec).@"struct")) |name| {
+            const F = @TypeOf(@field(Codec, name));
             if (@typeInfo(F) == .@"fn") {
                 if (comptime mentionsAllocator(F)) {
-                    @compileError(@typeName(Codec) ++ "." ++ d.name ++ " takes or returns an allocator");
+                    @compileError(@typeName(Codec) ++ "." ++ name ++ " takes or returns an allocator");
                 }
             }
         }

@@ -237,21 +237,27 @@ pub const IStream = struct {
     /// readies the decoder for a new message.
     pub fn feed(self: *IStream, chunk: []const u8, visitor: anytype) Error!Status {
         if (self.terminal) |latched| return latched;
-        // Latches the terminal verdict on every path out of `feed` and `parse`,
-        // including a visitor callback that rejects a field. (Spelled
-        // `error.X` rather than `Error.X` throughout this function: an
-        // `errdefer` with a payload capture only accepts the inferred form.)
-        errdefer |e| self.latch(e);
+        // The two calls that can fail each latch the terminal verdict, including
+        // that of a visitor callback that rejects a field. Latching there rather
+        // than around the whole body keeps the success path free of a second
+        // error check per `feed`.
+
         // Finish a small item carried from the previous chunk, then parse the
         // rest of this chunk in place. A carry is the exception — most feeds
         // start on an item boundary — so the stitch lives out of line.
         const input = if (self.carry_len == 0)
             chunk
         else
-            try self.stitchCarry(chunk, visitor) orelse return self.boundaryStatus();
+            (self.stitchCarry(chunk, visitor) catch |e| {
+                self.latch(e);
+                return e;
+            }) orelse return self.boundaryStatus();
 
         // Fast path: parse straight from the caller's slice, no copy.
-        const consumed = try self.parse(input, visitor);
+        const consumed = self.parse(input, visitor) catch |e| {
+            self.latch(e);
+            return e;
+        };
         if (consumed < input.len) {
             const rest = input[consumed..];
             @memcpy(self.carry[0..rest.len], rest);

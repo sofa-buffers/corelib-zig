@@ -69,7 +69,7 @@ test "the Dockerfile's comments name the base image it actually builds on" {
 
     var rest: []const u8 = dockerfile;
     var offset: usize = 0;
-    while (std.ascii.indexOfIgnoreCase(rest[offset..], "ubuntu ")) |rel| {
+    while (std.ascii.findIgnoreCase(rest[offset..], "ubuntu ")) |rel| {
         const at = offset + rel;
         offset = at + "ubuntu ".len;
         const after = rest[offset..];

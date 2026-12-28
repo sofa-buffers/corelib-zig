@@ -479,7 +479,7 @@ test "a completed payload survives the next one, bytes and address" {
     defer a.free(@constCast(first));
 
     // A second payload, long enough to force the scratch to grow.
-    const long = "x" ** 4096;
+    const long: []const u8 = &@as([4096]u8, @splat('x'));
     try std.testing.expect(try acc.push(a, long.len, 0, long[0 .. long.len - 1]) == null);
     const second = (try acc.push(a, long.len, long.len - 1, "y")).?;
     defer a.free(@constCast(second));
