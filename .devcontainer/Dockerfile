@@ -48,11 +48,14 @@ RUN ARCH=$(uname -m) \
     && zls --version
 
 # kcov (line coverage for the test binaries; used by coverage.sh and CI)
-RUN curl -fsSL https://github.com/SimonKagstrom/kcov/archive/refs/tags/v43.tar.gz | tar xz -C /tmp \
-    && cmake -S /tmp/kcov-43 -B /tmp/kcov-43/build -DCMAKE_BUILD_TYPE=Release \
-    && make -C /tmp/kcov-43/build -j"$(nproc)" \
-    && make -C /tmp/kcov-43/build install \
-    && rm -rf /tmp/kcov-43
+# renovate: datasource=github-tags depName=SimonKagstrom/kcov versioning=loose
+ARG KCOV_VERSION=v43
+RUN mkdir -p /tmp/kcov \
+    && curl -fsSL "https://github.com/SimonKagstrom/kcov/archive/refs/tags/${KCOV_VERSION}.tar.gz" | tar xz -C /tmp/kcov --strip-components=1 \
+    && cmake -S /tmp/kcov -B /tmp/kcov/build -DCMAKE_BUILD_TYPE=Release \
+    && make -C /tmp/kcov/build -j"$(nproc)" \
+    && make -C /tmp/kcov/build install \
+    && rm -rf /tmp/kcov
 
 # Node.js (LTS) for Claude Code
 RUN curl -fsSL https://deb.nodesource.com/setup_lts.x | bash - \
