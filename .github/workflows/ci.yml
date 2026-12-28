@@ -62,7 +62,7 @@ jobs:
   # config this port is tuned for.
   #
   # On the oldest compiler `build.zig.zon` allows, so there is no older leg to
-  # add. `newest-zig` below watches for a newer release that breaks the port.
+  # add. `newest-zig` below runs the same suite on the newest release.
   test:
     name: Test (x86_64, ${{ matrix.mode }})
     runs-on: ubuntu-latest
@@ -82,22 +82,29 @@ jobs:
       - name: Test
         run: zig build test ${{ matrix.mode == 'release' && '--release=fast' || '' }}
 
-  # The newest Zig release. Zig still breaks source compatibility between
-  # releases, so this can go red without a commit here. It says so in the weekly
-  # run and on demand, instead of blocking pull requests that did not cause it.
+  # The newest Zig release, in both optimize modes. The port supports it next to
+  # the minimum, so a change that builds on only one of the two fails its pull
+  # request. Zig still breaks source compatibility between releases, so this can
+  # also go red without a commit here; the weekly run says so first.
   newest-zig:
-    name: Test (newest Zig)
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    name: Test (newest Zig, ${{ matrix.mode }})
     runs-on: ubuntu-latest
     timeout-minutes: 15
     needs: [build]
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [debug, release]
     steps:
       - uses: actions/checkout@v7
       - uses: mlugg/setup-zig@v2
         with:
           version: latest
       - run: zig version
-      - run: zig build test
+      - name: Build
+        run: zig build ${{ matrix.mode == 'release' && '--release=fast' || '' }}
+      - name: Test
+        run: zig build test ${{ matrix.mode == 'release' && '--release=fast' || '' }}
 
   # Same suite on a big-endian host (IBM Z / s390x) under QEMU, proving the
   # little-endian wire format round-trips correctly off little-endian hardware.

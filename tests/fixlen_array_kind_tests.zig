@@ -93,7 +93,7 @@ test "F-0042 row 1: a contradicting subtype is reported as .fp64, not a collapse
     const arena = arena_state.allocator();
 
     // count 3, fixlen_word 0x41 = fp64 / 8 B, 24 payload bytes.
-    const bytes = OPEN ++ [_]u8{ 0x05, 0x03, 0x41 } ++ [_]u8{0} ** 24 ++ CLOSE;
+    const bytes = OPEN ++ [_]u8{ 0x05, 0x03, 0x41 } ++ @as([24]u8, @splat(0)) ++ CLOSE;
     try expectDecode(arena, &bytes, .complete, &(SEQ_OPEN_EVENTS ++ [_]Event{
         .{ .array_begin = .{ .id = 0, .kind = .fp64, .count = 3 } },
         fp64Ev(0),
@@ -112,7 +112,7 @@ test "F-0042 row 2: an over-count with a contradicting subtype still names .fp64
     // count 8 (> the schema's declared 5) but subtype fp64: generated code must
     // be able to see the subtype contradiction *first* and skip the field, so
     // the kind reported here must be `.fp64` — the whole point of the finding.
-    const bytes = OPEN ++ [_]u8{ 0x05, 0x08, 0x41 } ++ [_]u8{0} ** 64 ++ CLOSE;
+    const bytes = OPEN ++ [_]u8{ 0x05, 0x08, 0x41 } ++ @as([64]u8, @splat(0)) ++ CLOSE;
     var want: [2 + 1 + 8 + 2]Event = undefined;
     want[0] = SEQ_OPEN_EVENTS[0];
     want[1] = SEQ_OPEN_EVENTS[1];
@@ -133,7 +133,7 @@ test "F-0042 row 3 (control): a matching subtype is reported as .fp32 so the sch
     // declared 5) *because* the kind matches the declared element type. The
     // bound is being reordered by this fix, never weakened — if this header
     // ever stopped reporting `.fp32`, that rejection would silently vanish.
-    const bytes = OPEN ++ [_]u8{ 0x05, 0x08, 0x20 } ++ [_]u8{0} ** 32 ++ CLOSE;
+    const bytes = OPEN ++ [_]u8{ 0x05, 0x08, 0x20 } ++ @as([32]u8, @splat(0)) ++ CLOSE;
     var want: [2 + 1 + 8 + 2]Event = undefined;
     want[0] = SEQ_OPEN_EVENTS[0];
     want[1] = SEQ_OPEN_EVENTS[1];
@@ -179,7 +179,7 @@ test "F-0042 row 6 (control): the valid vector round-trips byte-identically" {
     defer arena_state.deinit();
     const arena = arena_state.allocator();
 
-    const bytes = OPEN ++ [_]u8{ 0x05, 0x03, 0x20 } ++ [_]u8{0} ** 12 ++ CLOSE;
+    const bytes = OPEN ++ [_]u8{ 0x05, 0x03, 0x20 } ++ @as([12]u8, @splat(0)) ++ CLOSE;
     try expectDecode(arena, &bytes, .complete, &(SEQ_OPEN_EVENTS ++ [_]Event{
         .{ .array_begin = .{ .id = 0, .kind = .fp32, .count = 3 } },
         fp32Ev(0),
@@ -246,12 +246,12 @@ test "F-0042: an illegal fixlen_word stays INVALID and is never routed to the sk
     // fp64 as fixlen-array elements, so this is a FORMAT violation, judged
     // before the header is reported — it must not become a §7.3 skip merely
     // because the subtype also contradicts the declared fp32.
-    try expectInvalid(arena, &(OPEN ++ [_]u8{ 0x05, 0x03, 0x22 } ++ [_]u8{0} ** 12 ++ CLOSE));
+    try expectInvalid(arena, &(OPEN ++ [_]u8{ 0x05, 0x03, 0x22 } ++ @as([12]u8, @splat(0)) ++ CLOSE));
     // blob subtype (3), same reasoning.
-    try expectInvalid(arena, &(OPEN ++ [_]u8{ 0x05, 0x03, 0x23 } ++ [_]u8{0} ** 12 ++ CLOSE));
+    try expectInvalid(arena, &(OPEN ++ [_]u8{ 0x05, 0x03, 0x23 } ++ @as([12]u8, @splat(0)) ++ CLOSE));
     // Width mismatches: fp32 declared 8 B, fp64 declared 4 B.
-    try expectInvalid(arena, &(OPEN ++ [_]u8{ 0x05, 0x01, 0x40 } ++ [_]u8{0} ** 8 ++ CLOSE));
-    try expectInvalid(arena, &(OPEN ++ [_]u8{ 0x05, 0x01, 0x21 } ++ [_]u8{0} ** 4 ++ CLOSE));
+    try expectInvalid(arena, &(OPEN ++ [_]u8{ 0x05, 0x01, 0x40 } ++ @as([8]u8, @splat(0)) ++ CLOSE));
+    try expectInvalid(arena, &(OPEN ++ [_]u8{ 0x05, 0x01, 0x21 } ++ @as([4]u8, @splat(0)) ++ CLOSE));
 }
 
 test "F-0042: the ARRAY_MAX format ceiling still fires on the count word, before the fixlen_word" {
@@ -281,7 +281,7 @@ test "F-0042: integer arrays are untouched — the header still fires right afte
     // count 5>`): a wire type that contradicts the schema, one step earlier on
     // the wire. There is no second word, so the kind — `.unsigned` — is known
     // at the count word and the header keeps firing there.
-    const bytes = OPEN ++ [_]u8{ 0x03, 0x08 } ++ [_]u8{0} ** 8 ++ CLOSE;
+    const bytes = OPEN ++ [_]u8{ 0x03, 0x08 } ++ @as([8]u8, @splat(0)) ++ CLOSE;
     var want: [2 + 1 + 8 + 2]Event = undefined;
     want[0] = SEQ_OPEN_EVENTS[0];
     want[1] = SEQ_OPEN_EVENTS[1];
@@ -309,7 +309,7 @@ test "F-0042: ArrayKind names subtypes with the family's fixed ordinals" {
     try std.testing.expectEqual(@as(u2, 1), @intFromEnum(sofab.ArrayKind.signed));
     try std.testing.expectEqual(@as(u2, 2), @intFromEnum(sofab.ArrayKind.fp32));
     try std.testing.expectEqual(@as(u2, 3), @intFromEnum(sofab.ArrayKind.fp64));
-    try std.testing.expectEqual(4, @typeInfo(sofab.ArrayKind).@"enum".fields.len);
+    try std.testing.expectEqual(4, std.enums.values(sofab.ArrayKind).len);
 }
 
 test "F-0042: the header fires once per array field, never per element" {
@@ -320,7 +320,7 @@ test "F-0042: the header fires once per array field, never per element" {
     // Fed one byte at a time, a 40-element fp64 array must still produce
     // exactly one `arrayBegin` — the resume path must not re-report the header
     // when the payload straddles chunk boundaries.
-    const bytes = OPEN ++ [_]u8{ 0x05, 0x28, 0x41 } ++ [_]u8{0} ** 320 ++ CLOSE;
+    const bytes = OPEN ++ [_]u8{ 0x05, 0x28, 0x41 } ++ @as([320]u8, @splat(0)) ++ CLOSE;
     var rec = common.Recorder.init(arena);
     var is = sofab.IStream.init();
     var st: sofab.Status = .complete; // a decoder fed nothing sits at a field boundary
