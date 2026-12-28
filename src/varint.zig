@@ -136,6 +136,15 @@ pub inline fn readVarint(buf: []const u8, pos: *usize) Error!?Unsigned {
     return d.value;
 }
 
+/// Load a little-endian `T` from `src`, which needs no alignment.
+///
+/// A plain load on purpose, not `std.mem.readInt`: that one bitcasts a byte
+/// array, which Zig 0.17 compiles inside the varint loop to a load followed by
+/// ~20 shifts and masks that rebuild the same word.
+inline fn loadLittle(comptime T: type, src: [*]const u8) T {
+    return std.mem.littleToNative(T, @as(*align(1) const T, @ptrCast(src)).*);
+}
+
 /// SWAR decode of one varint. `base` **must** have at least `MAX_VARINT_LEN`
 /// readable bytes — callers guarantee this with a headroom check.
 ///
@@ -148,7 +157,7 @@ pub inline fn readVarintFast(base: [*]const u8) Error!Decoded {
     // common varint in a real message, and the SWAR sequence below — worth
     // ~20 instructions — would all be overhead for it. Testing the low byte of
     // the word the slow path needs anyway makes the peel free for long varints.
-    const w = std.mem.readInt(Unsigned, base[0..8], .little);
+    const w = loadLittle(Unsigned, base);
     if (w & 0x80 == 0) return .{ .value = w & 0x7F, .len = 1 };
     // A byte terminates the varint when its continuation bit is clear, so the
     // lowest set bit of `m` marks the end — one `ctz` instead of eight tests.
@@ -166,7 +175,7 @@ pub inline fn readVarintFast(base: [*]const u8) Error!Decoded {
     // Both remaining bytes come from one 16-bit load — the headroom contract
     // guarantees all ten are readable.
     var value = gather7(w);
-    const tail = std.mem.readInt(u16, base[8..10], .little);
+    const tail = loadLittle(u16, base + 8);
     value |= @as(Unsigned, tail & 0x7F) << 56;
     if (tail & 0x80 == 0) return .{ .value = value, .len = 9 };
 
