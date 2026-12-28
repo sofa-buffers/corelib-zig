@@ -82,6 +82,30 @@ jobs:
       - name: Test
         run: zig build test ${{ matrix.mode == 'release' && '--release=fast' || '' }}
 
+  # Same suite on a 32-bit target, pinning down the places where the port would
+  # otherwise silently assume a 64-bit `usize`: length/offset arithmetic, varint
+  # decode into `usize`, and any capacity bound that only overflows when
+  # `usize` is 32 bits wide. x86-linux binaries execute directly on the 64-bit
+  # runner (freestanding static Zig binaries need no 32-bit userland), so this
+  # leg needs no QEMU and runs at full speed. Both optimize modes are covered:
+  # Debug catches the overflow via safety checks, ReleaseFast proves the
+  # shipping config still round-trips.
+  test-32bit:
+    name: Test (x86 32-bit, ${{ matrix.mode }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 10   # ~40 s observed per leg
+    needs: [build]
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [debug, release]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: ${{ env.ZIG_VERSION }}
+      - run: zig build test -Dtarget=x86-linux ${{ matrix.mode == 'release' && '--release=fast' || '' }}
+
   # The newest Zig release, in both optimize modes. The port supports it next to
   # the minimum, so a change that builds on only one of the two fails its pull
   # request. Zig still breaks source compatibility between releases, so this can
@@ -109,7 +133,7 @@ jobs:
   # Same suite on a big-endian host (IBM Z / s390x) under QEMU, proving the
   # little-endian wire format round-trips correctly off little-endian hardware.
   test-big-endian:
-    name: Test (s390x big-endian)
+    name: Big endian (s390x)
     runs-on: ubuntu-latest
     timeout-minutes: 20   # ~4.5 min observed (QEMU emulation)
     needs: [build]
@@ -130,30 +154,6 @@ jobs:
           echo "::error::giving up after 3 attempts"
           exit 1
       - run: zig build test -Dtarget=s390x-linux -fqemu
-
-  # Same suite on a 32-bit target, pinning down the places where the port would
-  # otherwise silently assume a 64-bit `usize`: length/offset arithmetic, varint
-  # decode into `usize`, and any capacity bound that only overflows when
-  # `usize` is 32 bits wide. x86-linux binaries execute directly on the 64-bit
-  # runner (freestanding static Zig binaries need no 32-bit userland), so this
-  # leg needs no QEMU and runs at full speed. Both optimize modes are covered:
-  # Debug catches the overflow via safety checks, ReleaseFast proves the
-  # shipping config still round-trips.
-  test-32bit:
-    name: Test (x86 32-bit, ${{ matrix.mode }})
-    runs-on: ubuntu-latest
-    timeout-minutes: 10   # ~40 s observed per leg
-    needs: [build]
-    strategy:
-      fail-fast: false
-      matrix:
-        mode: [debug, release]
-    steps:
-      - uses: actions/checkout@v7
-      - uses: mlugg/setup-zig@v2
-        with:
-          version: ${{ env.ZIG_VERSION }}
-      - run: zig build test -Dtarget=x86-linux ${{ matrix.mode == 'release' && '--release=fast' || '' }}
 
   # Line coverage via kcov over the test binaries; gated at the §7.3 bar by
   # coverage.sh, and publishes the README's coverage badge from main.

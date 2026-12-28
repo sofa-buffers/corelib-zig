@@ -21,7 +21,7 @@ concurrency:
 # GitHub's default six hours — is a slot everyone else waits on.
 jobs:
   build:
-    name: Build Zig autodoc
+    name: Build
     runs-on: ubuntu-latest
     timeout-minutes: 10   # ~25 s observed
     steps:
@@ -40,7 +40,7 @@ jobs:
           path: zig-out/docs
 
   deploy:
-    name: Deploy to GitHub Pages
+    name: Deploy
     needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 10   # ~10 s observed; the Pages API call is the only wait
