@@ -10,7 +10,7 @@ pub const Id = sofab.Id;
 pub const Event = union(enum) {
     unsigned: struct { id: Id, value: u64 },
     signed: struct { id: Id, value: i64 },
-    /// Floats stored as raw bits so comparisons are exact (incl. NaN payloads).
+    /// Floats stored as raw bits so comparisons are exact (-0.0 differs from 0.0).
     fp32: struct { id: Id, bits: u32 },
     fp64: struct { id: Id, bits: u64 },
     str: struct { id: Id, data: []const u8 },

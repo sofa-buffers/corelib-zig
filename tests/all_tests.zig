@@ -4,6 +4,7 @@
 test {
     _ = @import("vectors_tests.zig");
     _ = @import("roundtrip_tests.zig");
+    _ = @import("canonical_nan_tests.zig");
     _ = @import("malformed_tests.zig");
     _ = @import("utf8_chunk_tests.zig");
     _ = @import("chunk_lifetime_tests.zig");

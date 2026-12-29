@@ -2,11 +2,12 @@
 //! "does this field still hold its default" test.
 //!
 //! The encoder omits a field iff its value equals its declared default
-//! (MESSAGE_SPEC §2), and floats round-trip bit for bit (CORELIB_PLAN §4.6), so
-//! the equality that decides omission must be a *bit-pattern* equality: an array
-//! `[-0.0, 1.5]` is not the default `[0.0, 1.5]`, and a NaN equals another NaN
-//! exactly when every bit, payload included, matches. An IEEE `==` (which is
-//! what `std.mem.eql` does on a float element type) gets both wrong.
+//! (MESSAGE_SPEC §2), and floats keep their exact bits on the wire except for
+//! NaN, which has one encoding (CORELIB_PLAN §4.6). The equality that decides
+//! omission is therefore a *bit-pattern* equality: an array `[-0.0, 1.5]` is not
+//! the default `[0.0, 1.5]`, and a NaN equals another NaN exactly when every
+//! bit, payload included, matches. An IEEE `==` (which is what `std.mem.eql`
+//! does on a float element type) gets both wrong.
 //!
 //! The helper carries no schema knowledge — the element type is a type
 //! parameter and both operands are passed in — so it lives here rather than
