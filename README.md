@@ -68,7 +68,7 @@ suite. Nothing is pulled into downstream builds.
 | Streaming **in** | `IStream.feed` takes arbitrarily small chunks and suspends/resumes at any byte boundary; string/blob payloads are delivered incrementally. |
 | Zero unnecessary copies | `decode` parses straight from the input buffer, handing string/blob fields to the visitor as callback-scoped slices; `feed` copies only the few bytes of the one small item that straddles a chunk boundary — once that item is complete the rest of the chunk is parsed in place, at full contiguous speed. |
 | No allocation | The codec is allocator-free — not just the hot path. Encoder state is a struct over your buffer (plus the inline sequence hold-back run, see below); the decoder's only memory is a fixed 64-byte carry buffer. Only the `sofab.arrays` helpers for dynamically sized arrays take an allocator, and only as a parameter. |
-| Raw speed | Unchecked pointer-advancing varint encode *and* decode once bounds are guaranteed, bulk `@memcpy`/native little-endian float loads, comptime-monomorphized visitor dispatch, **inline field writers** (a generated `serialize()` pays no call per field), `@branchHint(.cold)` on the drain path and on the chunk-boundary stitch, ReleaseFast shipping profile. |
+| Raw speed | Unchecked pointer-advancing varint encode *and* decode once bounds are guaranteed, bulk `@memcpy`, vectorized float-array copies and native little-endian float loads, comptime-monomorphized visitor dispatch, **inline field writers** (a generated `serialize()` pays no call per field), `@branchHint(.cold)` on the drain path and on the chunk-boundary stitch, ReleaseFast shipping profile. |
 | Type safety | Wire types and value widths live in the type system; array element widths are comptime-checked, so an invalid element type is a compile error. |
 | Cross-language compatibility | The shared `assets/test_vectors.json` is replayed — the same bytes every other port produces — plus a big-endian (s390x) CI leg. |
 
@@ -293,6 +293,16 @@ off, `utf8Valid` folds to `true` (no validator compiled in) and both writers emi
 bytes verbatim — never silent/lossy. Skipped fields are never validated. The
 validator rejects overlong forms including `C0 80`, surrogates, and code points
 above `U+10FFFF`, and accepts embedded `U+0000`.
+
+### Floats and NaN
+
+Every `f32` and `f64` keeps its exact bits on the wire, `-0.0`, the infinities and
+subnormals included, except for NaN, which has one encoding: whatever its sign,
+kind (quiet or signaling) or payload, a NaN is written as `0x7FC00000` (`fp32`) or
+`0x7FF8000000000000` (`fp64`). That holds for `writeFp32`, `writeFp64`, every
+element of `writeArrayFp32` and `writeArrayFp64`, and a float payload handed to
+`writeFixlen` as bytes. The decoder accepts every NaN pattern and hands the
+visitor the bits it received, so test for one with `std.math.isNan`.
 
 ### Code generator
 
@@ -657,8 +667,8 @@ CI runs `zig fmt --check`, the full suite in Debug and ReleaseFast, the same
 suite on a **big-endian** s390x host under QEMU and on a 32-bit x86 target in
 both modes, and the kcov coverage job. Conformance tests live in `tests/`
 (shared-vector replay including the `sequence_growth` block, chunked
-encode/decode, chunk-lifetime scrubs, roundtrip, malformed-input, tolerance,
-cross-chunk UTF-8, array-growth geometry and skip scenarios — every vector
+encode/decode, chunk-lifetime scrubs, roundtrip, canonical NaN, malformed-input,
+tolerance, cross-chunk UTF-8, array-growth geometry and skip scenarios — every vector
 carrying `skip_ids`, decoded whole and one byte at a time, both through a
 receiver that filters those ids out and through receivers that leave their
 callback undeclared so the decoder skips the field itself); unit tests live

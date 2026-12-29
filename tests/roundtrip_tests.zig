@@ -196,12 +196,13 @@ test "roundtrip: values survive bit-exactly" {
     try std.testing.expect(found_neg_zero);
 }
 
-test "NaN payloads round-trip bit-for-bit (not representable in the shared JSON)" {
+test "a NaN with a payload comes back as the canonical NaN (not representable in the shared JSON)" {
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
 
-    // A quiet NaN with a distinctive payload — must come back identical.
+    // A quiet NaN with a distinctive payload — the payload does not reach the
+    // wire (CORELIB_PLAN §4.6). The full suite is in canonical_nan_tests.zig.
     const nan_bits: u64 = 0x7FF8_0000_DEAD_BEEF;
     var buf: [32]u8 = undefined;
     var os = sofab.OStream.init(&buf);
@@ -210,7 +211,7 @@ test "NaN payloads round-trip bit-for-bit (not representable in the shared JSON)
     var rec = common.Recorder.init(arena);
     try std.testing.expectEqual(sofab.Status.complete, try sofab.decode(buf[0..os.bytesUsed()], &rec));
     try common.expectEventsEqual(
-        &.{.{ .fp64 = .{ .id = 1, .bits = nan_bits } }},
+        &.{.{ .fp64 = .{ .id = 1, .bits = 0x7FF8_0000_0000_0000 } }},
         rec.events.items,
     );
 }

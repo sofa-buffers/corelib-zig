@@ -491,7 +491,8 @@ pub const OStream = struct {
     // --- fixed-length writers ------------------------------------------------
 
     /// Write a fixed-length field: header, `(len << 3) | subtype` varint, then
-    /// the raw `data` bytes (already in wire/little-endian order for floats).
+    /// the raw `data` bytes (already in wire/little-endian order for floats,
+    /// where a payload that is a NaN is written as the canonical one).
     ///
     /// This is the one entry point that names the subtype from a value, so it
     /// is also where the `string` UTF-8 policy has to live (CORELIB_PLAN §6.4):
@@ -507,6 +508,12 @@ pub const OStream = struct {
         if (comptime utf8.STRICT_UTF8) {
             if (subtype == .string and !utf8.utf8Valid(data)) return Error.InvalidArgument;
         }
+        // A float payload goes through the float writers, which are where a NaN
+        // becomes the canonical one (§4.6).
+        if (subtype == .fp32 and data.len == 4)
+            return self.writeFp32(id, @bitCast(std.mem.readInt(u32, data[0..4], .little)));
+        if (subtype == .fp64 and data.len == 8)
+            return self.writeFp64(id, @bitCast(std.mem.readInt(u64, data[0..8], .little)));
         if (data.len > types.FIXLEN_MAX) return Error.InvalidArgument;
         try self.writeHeaderAnd(id, types.T_FIXLEN, (@as(Unsigned, data.len) << 3) | @intFromEnum(subtype));
         try self.pushRaw(data);
@@ -514,10 +521,9 @@ pub const OStream = struct {
 
     /// Write a fixlen field whose payload width is known at compile time.
     ///
-    /// The payload arrives as its raw **bit pattern**, never as a float value,
-    /// so nothing in this path can quiet a signaling NaN (CORELIB_PLAN §6.5);
-    /// and because the width is comptime, the payload is a single store instead
-    /// of a stack temporary handed to the slice-copying `pushRaw`.
+    /// The payload arrives as its wire **bit pattern** (`canonicalBits`), and
+    /// because the width is comptime, the payload is a single store instead of
+    /// a stack temporary handed to the slice-copying `pushRaw`.
     inline fn writeFixedFixlen(
         self: *OStream,
         id: Id,
@@ -538,14 +544,16 @@ pub const OStream = struct {
         return self.pushRaw(&le);
     }
 
-    /// Write a 32-bit float field.
+    /// Write a 32-bit float field. Every NaN is written as the canonical NaN
+    /// `0x7FC00000` (CORELIB_PLAN §4.6); any other value keeps its exact bits.
     pub inline fn writeFp32(self: *OStream, id: Id, value: f32) Error!void {
-        return self.writeFixedFixlen(id, u32, @bitCast(value), .fp32);
+        return self.writeFixedFixlen(id, u32, canonicalBits(f32, value), .fp32);
     }
 
-    /// Write a 64-bit float field.
+    /// Write a 64-bit float field. Every NaN is written as the canonical NaN
+    /// `0x7FF8000000000000`; any other value keeps its exact bits.
     pub inline fn writeFp64(self: *OStream, id: Id, value: f64) Error!void {
-        return self.writeFixedFixlen(id, u64, @bitCast(value), .fp64);
+        return self.writeFixedFixlen(id, u64, canonicalBits(f64, value), .fp64);
     }
 
     /// Write a string field (UTF-8 bytes, no NUL on the wire).
@@ -603,7 +611,8 @@ pub const OStream = struct {
         try self.writeVarintRun(data, true);
     }
 
-    /// Write an array of 32-bit floats.
+    /// Write an array of 32-bit floats. Every NaN element is written as the
+    /// canonical NaN, every other element with its exact bits (see `writeFp32`).
     ///
     /// A fixlen array **always** carries its `fixlen_word` (the shared element
     /// subtype/width word), even when the array is empty — a zero-count fixlen
@@ -611,34 +620,60 @@ pub const OStream = struct {
     /// no payload, so an empty fp32 array is distinguishable from an empty fp64
     /// array on the wire (§4.8).
     pub fn writeArrayFp32(self: *OStream, id: Id, data: []const f32) Error!void {
-        if (data.len > types.ARRAY_MAX) return Error.InvalidArgument;
-        try self.writeHeaderAnd(id, types.T_FIXLENARRAY, @as(Unsigned, data.len));
-        try self.writeVarint((4 << 3) | @as(Unsigned, @intFromEnum(FixlenType.fp32)));
-        if (comptime native_endian == .little) {
-            // Little-endian host: the in-memory floats already are the wire
-            // payload — one bulk copy for the whole array.
-            try self.pushRaw(std.mem.sliceAsBytes(data));
-        } else {
-            for (data) |e| {
-                const le = std.mem.toBytes(std.mem.nativeToLittle(u32, @bitCast(e)));
-                try self.pushRaw(&le);
-            }
-        }
+        return self.writeFloatArray(f32, id, data, .fp32);
     }
 
-    /// Write an array of 64-bit floats. See `writeArrayFp32` for the empty-array
-    /// `fixlen_word` rule.
+    /// Write an array of 64-bit floats. See `writeArrayFp32` for the NaN and the
+    /// empty-array `fixlen_word` rules.
     pub fn writeArrayFp64(self: *OStream, id: Id, data: []const f64) Error!void {
+        return self.writeFloatArray(f64, id, data, .fp64);
+    }
+
+    /// The body of both float-array writers.
+    ///
+    /// One capacity test covers the `fixlen_word` and the whole payload, so an
+    /// array that fits — every array of a one-shot encode — is a single
+    /// `copyFloats` into the buffer; anything else takes `writeFloatsSlow`.
+    inline fn writeFloatArray(
+        self: *OStream,
+        comptime T: type,
+        id: Id,
+        data: []const T,
+        comptime subtype: FixlenType,
+    ) Error!void {
+        // A one-byte varint, whichever of the two widths it names.
+        const word: u8 = comptime (@sizeOf(T) << 3) | @as(u8, @intFromEnum(subtype));
         if (data.len > types.ARRAY_MAX) return Error.InvalidArgument;
         try self.writeHeaderAnd(id, types.T_FIXLENARRAY, @as(Unsigned, data.len));
-        try self.writeVarint((8 << 3) | @as(Unsigned, @intFromEnum(FixlenType.fp64)));
-        if (comptime native_endian == .little) {
-            try self.pushRaw(std.mem.sliceAsBytes(data));
-        } else {
-            for (data) |e| {
-                const le = std.mem.toBytes(std.mem.nativeToLittle(u64, @bitCast(e)));
+        const payload_len = data.len * @sizeOf(T);
+        if (self.buffer.len - self.offset > payload_len) {
+            const dst = self.buffer.ptr + self.offset;
+            dst[0] = word;
+            copyFloats(T, dst + 1, data.ptr, data.len);
+            self.offset += 1 + payload_len;
+            return;
+        }
+        try self.pushByte(word);
+        return self.writeFloatsSlow(T, data);
+    }
+
+    /// Write float elements into a buffer they do not all fit in: as many at a
+    /// time as do, and the one element that straddles the end of the buffer
+    /// through the draining copy.
+    noinline fn writeFloatsSlow(self: *OStream, comptime T: type, data: []const T) Error!void {
+        var rest = data;
+        while (rest.len > 0) {
+            const n = @min((self.buffer.len - self.offset) / @sizeOf(T), rest.len);
+            if (n == 0) {
+                var le: [@sizeOf(T)]u8 = undefined;
+                copyFloats(T, &le, rest.ptr, 1);
                 try self.pushRaw(&le);
+                rest = rest[1..];
+                continue;
             }
+            copyFloats(T, self.buffer.ptr + self.offset, rest.ptr, n);
+            self.offset += n * @sizeOf(T);
+            rest = rest[n..];
         }
     }
 
@@ -724,6 +759,152 @@ pub const OStream = struct {
         self.depth -|= 1;
     }
 };
+
+// --- floats -----------------------------------------------------------------
+//
+// `NaN` has one encoding (CORELIB_PLAN §4.6): whatever its sign, kind or payload,
+// it is written as `canonicalNan`. Everything else goes out with its exact bits.
+//
+// A NaN is told apart by `v != v`. §6.5 prefers an integer test because a global
+// fast-math switch would remove the comparison, and Zig has no such switch: the
+// float mode is a property of the source scope, `.strict` unless that very scope
+// says otherwise, so neither a build option nor a caller's `@setFloatMode`
+// reaches this code. What it buys is one vector instruction that tests two
+// vectors at once, where the integer test needs a mask and a compare for each.
+
+/// The unsigned integer that holds the bits of the float type `T`.
+fn FloatBits(comptime T: type) type {
+    return @Int(.unsigned, @bitSizeOf(T));
+}
+
+/// The wire bits of every NaN of the float type `T`.
+fn canonicalNan(comptime T: type) FloatBits(T) {
+    return switch (T) {
+        f32 => 0x7FC0_0000,
+        f64 => 0x7FF8_0000_0000_0000,
+        else => @compileError("no wire format for " ++ @typeName(T)),
+    };
+}
+
+/// The wire bits of `value`.
+inline fn canonicalBits(comptime T: type, value: T) FloatBits(T) {
+    if (value != value) {
+        // Keeps the usual case at a compare and a branch that is not taken.
+        @branchHint(.unlikely);
+        return canonicalNan(T);
+    }
+    return @bitCast(value);
+}
+
+/// Store `n` floats at `dst` as they go on the wire: little-endian, and each NaN
+/// as the canonical one. The caller guarantees the room.
+///
+/// Up to 64 bytes are done right here with at most four stores, which may
+/// overlap: storing an element twice stores the same bytes.
+inline fn copyFloats(comptime T: type, noalias dst: [*]u8, noalias src: [*]const T, n: usize) void {
+    if (comptime native_endian != .little) {
+        for (0..n) |i| copyOne(T, dst, src, i);
+        return;
+    }
+    const narrow = 16 / @sizeOf(T);
+    if (n > 2 * narrow) {
+        if (n > 4 * narrow) return copyFloatsLong(T, dst, src, n);
+        copySelect(T, narrow, dst, src, 0);
+        copySelect(T, narrow, dst, src, narrow);
+        copySelect(T, narrow, dst, src, n - 2 * narrow);
+        copySelect(T, narrow, dst, src, n - narrow);
+        return;
+    }
+    if (n >= narrow) {
+        copySelect(T, narrow, dst, src, 0);
+        copySelect(T, narrow, dst, src, n - narrow);
+        return;
+    }
+    if (n == 0) return;
+    if (T == f32) {
+        copyOne(T, dst, src, 0);
+        copyOne(T, dst, src, n >> 1);
+    }
+    copyOne(T, dst, src, n - 1);
+}
+
+/// `copyFloats` for more than 64 bytes on a little-endian host.
+///
+/// The elements already are their wire bytes unless one is a NaN, so they are
+/// copied in blocks, and each block is tested as a whole while it is copied:
+/// blocks of 16 vectors as long as they last, then at most one each of 8, 4 and 2.
+noinline fn copyFloatsLong(comptime T: type, noalias dst: [*]u8, noalias src: [*]const T, n: usize) void {
+    const size = @sizeOf(T);
+    // Capped at 64 bytes, which the last store below relies on.
+    const wide = @min(std.simd.suggestVectorLength(T) orelse 16 / size, 64 / size);
+    var i: usize = 0;
+    while (n - i >= 16 * wide) : (i += 16 * wide) copyBlock(T, wide, 16, dst, src, i);
+    inline for (.{ 8, 4, 2 }) |vectors| {
+        if (n - i >= vectors * wide) {
+            copyBlock(T, wide, vectors, dst, src, i);
+            i += vectors * wide;
+        }
+    }
+    if (n - i >= wide) {
+        copySelect(T, wide, dst, src, i);
+        i += wide;
+    }
+    // The last few elements, as one store that ends at the last of them. There is
+    // room for it: `n` elements are more than 64 bytes.
+    if (i < n) copySelect(T, wide, dst, src, n - wide);
+}
+
+/// Store element `i`, a NaN as the canonical one.
+inline fn copyOne(comptime T: type, noalias dst: [*]u8, noalias src: [*]const T, i: usize) void {
+    const size = @sizeOf(T);
+    std.mem.writeInt(FloatBits(T), dst[i * size ..][0..size], canonicalBits(T, src[i]), .little);
+}
+
+/// Store the `lanes` elements from `i` on, each NaN as the canonical one.
+/// Little-endian hosts only.
+inline fn copySelect(
+    comptime T: type,
+    comptime lanes: usize,
+    noalias dst: [*]u8,
+    noalias src: [*]const T,
+    i: usize,
+) void {
+    const size = @sizeOf(T);
+    const nans: @Vector(lanes, FloatBits(T)) = @splat(canonicalNan(T));
+    const v: @Vector(lanes, T) = src[i..][0..lanes].*;
+    const bits: @Vector(lanes, FloatBits(T)) = @bitCast(v);
+    dst[i * size ..][0 .. lanes * size].* = @bitCast(@select(FloatBits(T), v != v, nans, bits));
+}
+
+/// Store `vectors` vectors of `lanes` elements each from element `i` on, each NaN
+/// as the canonical one: a plain copy, written a second time by `copySelect` if
+/// any of the elements is a NaN. Tested in pairs because one unordered compare of
+/// two vectors answers for both of them. Little-endian hosts only.
+inline fn copyBlock(
+    comptime T: type,
+    comptime lanes: usize,
+    comptime vectors: usize,
+    noalias dst: [*]u8,
+    noalias src: [*]const T,
+    i: usize,
+) void {
+    const size = @sizeOf(T);
+    const out = dst + i * size;
+    const in = src + i;
+    var nan: @Vector(lanes, bool) = @splat(false);
+    inline for (0..vectors / 2) |pair| {
+        const k = 2 * pair * lanes;
+        const a: @Vector(lanes, T) = in[k..][0..lanes].*;
+        const b: @Vector(lanes, T) = in[k + lanes ..][0..lanes].*;
+        out[k * size ..][0 .. lanes * size].* = @bitCast(a);
+        out[(k + lanes) * size ..][0 .. lanes * size].* = @bitCast(b);
+        nan = nan | (a != a) | (b != b);
+    }
+    if (@reduce(.Or, nan)) {
+        @branchHint(.unlikely);
+        for (0..vectors) |k| copySelect(T, lanes, dst, src, i + k * lanes);
+    }
+}
 
 // --- unit tests -----------------------------------------------------------------
 
