@@ -204,6 +204,37 @@ test "a lone NaN is found at every position of an array" {
     try checkLoneNan(f64);
 }
 
+fn checkManyNans(comptime T: type) !void {
+    const size = @sizeOf(T);
+    var data: [300]T = undefined;
+    var want: [300 * size]u8 = undefined;
+    var out: [300 * size + 8]u8 = undefined;
+    // Every `step`-th element from `first` on is a NaN, so long arrays change
+    // between blocks with NaNs and blocks without at many places.
+    for ([_]usize{ 1, 2, 3, 10, 17, 40, 100 }) |step| {
+        for ([_]usize{ 0, 1, 15, 16, 63, 130 }) |first| {
+            for (&data, 0..) |*d, i| {
+                const nan = i >= first and (i - first) % step == 0;
+                const bits = if (nan) probes(T)[i % nan_probes].in else probes(T)[nan_probes + i % nan_probes].in;
+                d.* = @bitCast(bits);
+                const wire = if (nan) probes(T)[0].wire else bits;
+                std.mem.writeInt(Bits(T), want[i * size ..][0..size], wire, .little);
+            }
+            for (0..data.len + 1) |n| {
+                var os = sofab.OStream.init(&out);
+                try if (T == f32) os.writeArrayFp32(1, data[0..n]) else os.writeArrayFp64(1, data[0..n]);
+                const header: usize = if (n < 128) 3 else 4;
+                try testing.expectEqualSlices(u8, want[0 .. n * size], out[header..os.bytesUsed()]);
+            }
+        }
+    }
+}
+
+test "arrays with many NaNs, at every length" {
+    try checkManyNans(f32);
+    try checkManyNans(f64);
+}
+
 fn checkDecode(comptime T: type) !void {
     var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena_state.deinit();

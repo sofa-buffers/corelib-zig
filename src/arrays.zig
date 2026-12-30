@@ -34,7 +34,8 @@
 //! A **native array** is the other shape (SofaBuffers ARCHITECTURE §9.5 shape
 //! A): its count is on the wire ahead of its payload, so that count is bounded
 //! at the header word and the destination is then allocated at exactly it, once.
-//! `allocCounted` is that shape; `placeElem` / `reserveElem` / `reserveRow` are
+//! `allocCounted` is that shape, and `overCount` + `putRun` for float elements,
+//! which arrive in runs; `placeElem` / `reserveElem` / `reserveRow` are
 //! the wrapper one.
 //!
 //! ## One index rule, two verdicts: `Bound` (CORELIB_PLAN §6.2.1)
@@ -96,6 +97,7 @@
 //! stepped over without reaching a helper at all.
 
 const std = @import("std");
+const wire_floats = @import("wire_floats.zig");
 
 /// Which bound governs an array's element index or element count, and therefore
 /// what breaching it is called (CORELIB_PLAN §6.2.1). See the module note: the
@@ -153,7 +155,10 @@ pub inline fn overIndex(comptime b: Bound, id: usize) b.Err()!void {
 /// allocates from a count that has not been through this first. It is `n > m`
 /// rather than `n >= m` because this is a length against a capacity, where
 /// `overIndex` is an index against one.
-inline fn overCount(comptime b: Bound, n: usize) b.Err()!void {
+///
+/// Exposed for a **float array**, whose storage `putRun` allocates when the
+/// first elements are there: its header has a count to check and nothing to size.
+pub inline fn overCount(comptime b: Bound, n: usize) b.Err()!void {
     switch (b) {
         .schema => |m| if (n > m) return error.InvalidMessage,
         .receiver => |m| if (n > m) return error.LimitExceeded,
@@ -189,6 +194,24 @@ pub fn putGrowing(s: anytype, a: std.mem.Allocator, i: *usize, n: usize, v: std.
     }
     @constCast(&s.*[i.*]).* = v;
     i.* += 1;
+}
+
+/// Append a run of float elements, given as their little-endian wire bytes, to
+/// a dynamic slice: what a decoder's `fp32Run` / `fp64Run` delivers.
+///
+/// `n` is the announced count, already through `overCount`. The destination must
+/// be empty when the first run arrives. That run allocates `n` elements, once,
+/// and the slice grows over them as runs are stored, so it never shows an
+/// element that has not arrived. Elements past `n` are dropped, and so is a run
+/// whose allocation fails.
+pub fn putRun(comptime T: type, s: *[]const T, a: std.mem.Allocator, n: usize, run: []const [@sizeOf(T)]u8) void {
+    const len = s.len;
+    const m = @min(run.len, n -| len);
+    if (m == 0) return;
+    if (len == 0) s.ptr = (a.alloc(T, n) catch return).ptr;
+    const base = @constCast(s.ptr);
+    wire_floats.load(T, base + len, run[0..m]);
+    s.* = base[0 .. len + m];
 }
 
 /// Store the next native-array element into a fixed `[N]T` destination.
@@ -389,6 +412,23 @@ pub inline fn reserveRow(
     try overCount(cnt, count);
     if (!growTo([]const T, a, s, id + 1, &.{})) return;
     at(s.*, id).* = allocExact(T, a, count);
+}
+
+/// `reserveRow` for a row of floats: the same bounds in the same order, but the
+/// row is left empty, for `putRun` to allocate and fill.
+pub inline fn reserveRunRow(
+    comptime T: type,
+    comptime idx: Bound,
+    comptime cnt: Bound,
+    a: std.mem.Allocator,
+    s: *[]const []const T,
+    id: usize,
+    count: usize,
+) (idx.Err() || cnt.Err())!void {
+    try overIndex(idx, id);
+    try overCount(cnt, count);
+    if (!growTo([]const T, a, s, id + 1, &.{})) return;
+    at(s.*, id).* = &.{};
 }
 
 /// Allocate a **native** array's destination at exactly its announced count,

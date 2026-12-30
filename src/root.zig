@@ -82,7 +82,9 @@ pub const STRICT_UTF8 = @import("utf8.zig").STRICT_UTF8;
 /// or blob element at its wire id, `reserveElem` reserves the slot a struct,
 /// union or nested-array element is routed into, and `reserveRow` reserves a
 /// matrix row and sizes it at its announced count. `allocCounted` is the
-/// count-prefixed native array beside them.
+/// count-prefixed native array beside them. Float arrays arrive in runs:
+/// `overCount` checks the count, `putRun` allocates and fills, and
+/// `reserveRunRow` is `reserveRow` for a float row.
 ///
 /// Each takes the field's bound as a `comptime` `arrays.Bound`:
 /// `.{ .schema = n }` for a declared `count:`, whose breach is
@@ -108,6 +110,9 @@ pub const floats = @import("floats.zig");
 /// the wire count is the length (MESSAGE_SPEC §3). The capacity is a type
 /// parameter, so the type is schema-free like everything else here.
 pub const FixedArray = @import("support.zig").FixedArray;
+/// `out.* = .{}` for a generated decoder's destination, without the pass over the
+/// unused capacity of its `FixedArray` fields.
+pub const setDefaults = @import("support.zig").setDefaults;
 /// Flush sink behind a generated one-shot `encode()`: it collects the drained
 /// bytes into a list allocated from the caller's allocator. The corelib
 /// allocates no output buffer of its own — CORELIB_PLAN §5.1 assigns that to
@@ -133,6 +138,7 @@ test {
     _ = @import("istream.zig");
     _ = @import("arrays.zig");
     _ = @import("floats.zig");
+    _ = @import("wire_floats.zig");
     _ = @import("utf8.zig");
     _ = @import("support.zig");
 }

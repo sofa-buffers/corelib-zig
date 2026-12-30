@@ -15,6 +15,7 @@ const builtin = @import("builtin");
 const types = @import("types.zig");
 const varint = @import("varint.zig");
 const utf8 = @import("utf8.zig");
+const FloatBits = @import("wire_floats.zig").Bits;
 
 const native_endian = builtin.cpu.arch.endian();
 
@@ -769,13 +770,8 @@ pub const OStream = struct {
 // fast-math switch would remove the comparison, and Zig has no such switch: the
 // float mode is a property of the source scope, `.strict` unless that very scope
 // says otherwise, so neither a build option nor a caller's `@setFloatMode`
-// reaches this code. What it buys is one vector instruction that tests two
-// vectors at once, where the integer test needs a mask and a compare for each.
-
-/// The unsigned integer that holds the bits of the float type `T`.
-fn FloatBits(comptime T: type) type {
-    return @Int(.unsigned, @bitSizeOf(T));
-}
+// reaches this code. What it buys is one vector instruction instead of a mask and
+// a compare.
 
 /// The wire bits of every NaN of the float type `T`.
 fn canonicalNan(comptime T: type) FloatBits(T) {
@@ -828,27 +824,33 @@ inline fn copyFloats(comptime T: type, noalias dst: [*]u8, noalias src: [*]const
     copyOne(T, dst, src, n - 1);
 }
 
-/// `copyFloats` for more than 64 bytes on a little-endian host.
-///
-/// The elements already are their wire bytes unless one is a NaN, so they are
-/// copied in blocks, and each block is tested as a whole while it is copied:
-/// blocks of 16 vectors as long as they last, then at most one each of 8, 4 and 2.
+/// Whether replacing the NaNs of a vector costs next to nothing beside its load
+/// and its store. SSE has no variable blend in its first versions and builds one
+/// from three more instructions, which a long array notices.
+const cheap_select = !builtin.cpu.arch.isX86() or builtin.cpu.has(.x86, .avx);
+
+/// `copyFloats` for more than 64 bytes on a little-endian host, four vectors at a
+/// time.
 noinline fn copyFloatsLong(comptime T: type, noalias dst: [*]u8, noalias src: [*]const T, n: usize) void {
     const size = @sizeOf(T);
     // Capped at 64 bytes, which the last store below relies on.
     const wide = @min(std.simd.suggestVectorLength(T) orelse 16 / size, 64 / size);
+    const block = 4 * wide;
     var i: usize = 0;
-    while (n - i >= 16 * wide) : (i += 16 * wide) copyBlock(T, wide, 16, dst, src, i);
-    inline for (.{ 8, 4, 2 }) |vectors| {
-        if (n - i >= vectors * wide) {
-            copyBlock(T, wide, vectors, dst, src, i);
-            i += vectors * wide;
+    while (n - i >= block) : (i += block) {
+        if (comptime !cheap_select) {
+            if (copyIfNoNan(T, wide, dst, src, i)) continue;
+            // Where one NaN is, more are likely: this block and the next two go
+            // without the test, so that an array full of NaNs is not copied twice.
+            for (0..2) |_| {
+                if (n - i < 2 * block) break;
+                inline for (0..4) |k| copySelect(T, wide, dst, src, i + k * wide);
+                i += block;
+            }
         }
+        inline for (0..4) |k| copySelect(T, wide, dst, src, i + k * wide);
     }
-    if (n - i >= wide) {
-        copySelect(T, wide, dst, src, i);
-        i += wide;
-    }
+    while (n - i >= wide) : (i += wide) copySelect(T, wide, dst, src, i);
     // The last few elements, as one store that ends at the last of them. There is
     // room for it: `n` elements are more than 64 bytes.
     if (i < n) copySelect(T, wide, dst, src, n - wide);
@@ -876,34 +878,25 @@ inline fn copySelect(
     dst[i * size ..][0 .. lanes * size].* = @bitCast(@select(FloatBits(T), v != v, nans, bits));
 }
 
-/// Store `vectors` vectors of `lanes` elements each from element `i` on, each NaN
-/// as the canonical one: a plain copy, written a second time by `copySelect` if
-/// any of the elements is a NaN. Tested in pairs because one unordered compare of
-/// two vectors answers for both of them. Little-endian hosts only.
-inline fn copyBlock(
+/// Copy four vectors of `lanes` elements from element `i` on as they are, and
+/// report whether that was right, i.e. none of the elements is a NaN. Tested in
+/// pairs because one unordered compare of two vectors answers for both of them.
+/// Little-endian hosts only.
+inline fn copyIfNoNan(
     comptime T: type,
     comptime lanes: usize,
-    comptime vectors: usize,
     noalias dst: [*]u8,
     noalias src: [*]const T,
     i: usize,
-) void {
+) bool {
     const size = @sizeOf(T);
-    const out = dst + i * size;
-    const in = src + i;
-    var nan: @Vector(lanes, bool) = @splat(false);
-    inline for (0..vectors / 2) |pair| {
-        const k = 2 * pair * lanes;
-        const a: @Vector(lanes, T) = in[k..][0..lanes].*;
-        const b: @Vector(lanes, T) = in[k + lanes ..][0..lanes].*;
-        out[k * size ..][0 .. lanes * size].* = @bitCast(a);
-        out[(k + lanes) * size ..][0 .. lanes * size].* = @bitCast(b);
-        nan = nan | (a != a) | (b != b);
+    var v: [4]@Vector(lanes, T) = undefined;
+    inline for (&v, 0..) |*x, k| {
+        x.* = src[i + k * lanes ..][0..lanes].*;
+        dst[(i + k * lanes) * size ..][0 .. lanes * size].* = @bitCast(x.*);
     }
-    if (@reduce(.Or, nan)) {
-        @branchHint(.unlikely);
-        for (0..vectors) |k| copySelect(T, lanes, dst, src, i + k * lanes);
-    }
+    const nan = (v[0] != v[0]) | (v[1] != v[1]) | (v[2] != v[2]) | (v[3] != v[3]);
+    return !@reduce(.Or, nan);
 }
 
 // --- unit tests -----------------------------------------------------------------
