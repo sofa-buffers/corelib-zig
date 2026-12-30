@@ -9,6 +9,7 @@ test {
     _ = @import("utf8_chunk_tests.zig");
     _ = @import("chunk_lifetime_tests.zig");
     _ = @import("array_growth_tests.zig");
+    _ = @import("float_run_tests.zig");
     _ = @import("receiver_cap_tests.zig");
     _ = @import("limit_terminal_tests.zig");
     _ = @import("no_allocation_tests.zig");

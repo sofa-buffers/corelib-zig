@@ -18,6 +18,7 @@
 //! with the generated layer.
 
 const std = @import("std");
+const wire_floats = @import("wire_floats.zig");
 
 /// Storage for a `count: N` native array field: `N` elements of inline
 /// capacity, plus the length actually carried.
@@ -106,7 +107,62 @@ pub fn FixedArray(comptime T: type, comptime N: usize) type {
             self._items[self._len] = v;
             self._len += 1;
         }
+
+        /// `push` for a run of `f32` or `f64` elements, given as their
+        /// little-endian wire bytes: what a decoder's `fp32Run` / `fp64Run`
+        /// delivers. If the run does not fit, the elements that do are stored
+        /// and `inv` is flagged.
+        pub fn pushRun(self: *Self, run: []const [@sizeOf(T)]u8, inv: *bool) void {
+            const n = @min(run.len, N - self._len);
+            wire_floats.load(T, self._items[self._len..].ptr, run[0..n]);
+            self._len += n;
+            if (n < run.len) inv.* = true;
+        }
     };
+}
+
+/// Give `out` its declared defaults, `out.* = .{}`, without writing the unused
+/// capacity of large `FixedArray` fields: what a decoder does to its destination
+/// before the first field arrives.
+///
+/// `out.* = .{}` writes all `N` elements of every such field, so a short array
+/// with a large capacity costs more to clear than to decode. What lies past the
+/// length of a large field afterwards is undefined, or left from an earlier value.
+pub inline fn setDefaults(out: anytype) void {
+    storeValue(std.meta.Child(@TypeOf(out)), out, .{});
+}
+
+/// From this many bytes of capacity on, a field is worth leaving uncleared. One
+/// assignment of the whole struct is faster than many small ones, so a struct
+/// without such a field is assigned as before.
+const large_capacity = 128;
+
+inline fn storeValue(comptime T: type, out: *T, comptime value: T) void {
+    if (comptime !holdsLargeArray(T)) {
+        out.* = value;
+    } else if (comptime isFixedArray(T)) {
+        out.set(comptime value.slice());
+    } else inline for (comptime std.meta.fieldNames(T)) |f| {
+        storeValue(@FieldType(T, f), &@field(out, f), @field(value, f));
+    }
+}
+
+fn isFixedArray(comptime T: type) bool {
+    if (@typeInfo(T) != .@"struct" or !@hasDecl(T, "Elem") or !@hasDecl(T, "capacity")) return false;
+    if (@TypeOf(T.Elem) != type or @TypeOf(T.capacity) != usize) return false;
+    return T == FixedArray(T.Elem, T.capacity);
+}
+
+/// Whether `T` is a `FixedArray` of `large_capacity`, or a struct that holds one
+/// directly or through further structs. A union is assigned whole.
+fn holdsLargeArray(comptime T: type) bool {
+    if (@sizeOf(T) < large_capacity) return false;
+    if (isFixedArray(T)) return true;
+    if (@typeInfo(T) != .@"struct") return false;
+    for (std.meta.fieldNames(T)) |f| {
+        if (holdsLargeArray(@FieldType(T, f))) return true;
+    }
+    return false;
 }
 
 /// Flush sink behind a one-shot `encode()`: drains an `OStream`'s scratch
@@ -383,6 +439,37 @@ test "the literal form is a declared default, length and elements together" {
     try std.testing.expectEqualSlices(u32, &.{ 10, 20 }, m.levels.slice());
     // The capacity behind the value is spare, and zeroed rather than stale.
     try std.testing.expectEqual(@as(u32, 0), m.levels._items[3]);
+}
+
+test "setDefaults gives every field its default and leaves large unused capacity alone" {
+    const Inner = struct {
+        x: u16 = 7,
+        a: FixedArray(f32, 300) = .init(&.{ 1.5, -0.0 }),
+    };
+    const Outer = struct {
+        s: []const u8 = "abc",
+        a: FixedArray(u32, 200) = .{},
+        small: FixedArray(u8, 4) = .init(&.{5}),
+        in: Inner = .{ .x = 9 },
+        row: [2]u8 = .{ 1, 2 },
+        e: enum { p, q } = .q,
+    };
+    var o: Outer = .{ .s = "z", .in = .{ .x = 1 }, .row = .{ 0, 0 }, .e = .p };
+    o.a.set(&@as([200]u32, @splat(4)));
+    o.small.set(&.{ 1, 2, 3, 4 });
+    o.in.a.set(&@as([300]f32, @splat(6)));
+    setDefaults(&o);
+    try std.testing.expectEqualStrings("abc", o.s);
+    try std.testing.expectEqual(0, o.a.len());
+    try std.testing.expectEqual(4, o.a._items[0]);
+    try std.testing.expectEqualSlices(u8, &.{5}, o.small.slice());
+    try std.testing.expectEqual([4]u8{ 5, 0, 0, 0 }, o.small._items);
+    try std.testing.expectEqual(9, o.in.x);
+    try std.testing.expectEqual(2, o.in.a.len());
+    try std.testing.expectEqual(@as(u32, 0x80000000), @as(u32, @bitCast(o.in.a.slice()[1])));
+    try std.testing.expectEqual(6, o.in.a._items[2]);
+    try std.testing.expectEqual([2]u8{ 1, 2 }, o.row);
+    try std.testing.expectEqual(.q, o.e);
 }
 
 test "set truncates at the capacity and replaces the whole value" {

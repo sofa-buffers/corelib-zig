@@ -34,6 +34,15 @@
 //!     pub fn signed(self: *@This(), id: sofab.Id, v: i64) void { ... }
 //!     pub fn fp32(self: *@This(), id: sofab.Id, v: f32) void { ... }
 //!     pub fn fp64(self: *@This(), id: sofab.Id, v: f64) void { ... }
+//!     // The next elements of a float array, as their little-endian wire bytes.
+//!     // A visitor that declares `fp32Run` gets every element of an fp32 array
+//!     // here and none through `fp32`; likewise `fp64Run`. One call carries all
+//!     // whole elements the chunk holds, never zero, so a contiguous message
+//!     // delivers an array in one call. `FixedArray.pushRun` and
+//!     // `arrays.putRun` store a run. Without the declaration the elements
+//!     // arrive one by one through `fp32` / `fp64`.
+//!     pub fn fp32Run(self: *@This(), id: sofab.Id, run: []const [4]u8) void { ... }
+//!     pub fn fp64Run(self: *@This(), id: sofab.Id, run: []const [8]u8) void { ... }
 //!     // Announced once per fixlen field (string/blob/fp32/fp64) after its
 //!     // length word is read and validated and before any payload byte —
 //!     // `total == 0` included, and exactly once however the input is chunked.
@@ -69,6 +78,7 @@
 const std = @import("std");
 const types = @import("types.zig");
 const varint = @import("varint.zig");
+const wire_floats = @import("wire_floats.zig");
 
 const Error = types.Error;
 const Id = types.Id;
@@ -424,23 +434,9 @@ pub const IStream = struct {
                     self.state = .none;
                 },
                 .array_fix => |st| {
-                    const elem_len: usize = if (st.fp64) 8 else 4;
-                    const emit = !self.skipping(V); // constant for the run, as above
-                    var rem = st.remaining;
-                    while (rem > 0) {
-                        if (buf.len - pos < elem_len) {
-                            self.state = .{ .array_fix = .{
-                                .id = st.id,
-                                .fp64 = st.fp64,
-                                .remaining = rem,
-                            } };
-                            return pos;
-                        }
-                        if (emit) emitFixlenValue(buf, pos, st.fp64, st.id, visitor);
-                        pos += elem_len;
-                        rem -= 1;
-                    }
                     self.state = .none;
+                    pos = self.floatArray(buf, pos, st.fp64, st.id, st.remaining, visitor);
+                    if (self.state != .none) return pos; // still hungry
                 },
             }
 
@@ -608,14 +604,8 @@ pub const IStream = struct {
                             if (!self.skipping(V))
                                 try announceArray(visitor, id, if (fp64) ArrayKind.fp64 else ArrayKind.fp32, @intCast(count));
                         }
-                        if (count > 0) {
-                            self.state = .{ .array_fix = .{
-                                .id = id,
-                                .fp64 = fp64,
-                                .remaining = @intCast(count),
-                            } };
-                            continue :resume_loop; // the elements are read there
-                        }
+                        pos = self.floatArray(buf, pos, fp64, id, @intCast(count), visitor);
+                        if (self.state != .none) return pos;
                     },
 
                     types.T_SEQUENCE_START => {
@@ -641,6 +631,34 @@ pub const IStream = struct {
                 }
             }
         }
+    }
+
+    /// Deliver the whole elements `buf` holds of a float array with `remaining`
+    /// elements still to come, and return the new cursor position. If `buf` ends
+    /// before the array does, `self.state` keeps what is left of it.
+    inline fn floatArray(
+        self: *IStream,
+        buf: []const u8,
+        pos: usize,
+        fp64: bool,
+        id: Id,
+        remaining: usize,
+        visitor: anytype,
+    ) usize {
+        const V = std.meta.Child(@TypeOf(visitor));
+        const n = @min(remaining, if (fp64) (buf.len - pos) / 8 else (buf.len - pos) / 4);
+        if (n > 0 and !self.skipping(V)) {
+            if (fp64)
+                emitFloatRun(f64, buf.ptr + pos, n, id, visitor)
+            else
+                emitFloatRun(f32, buf.ptr + pos, n, id, visitor);
+        }
+        if (n < remaining) self.state = .{ .array_fix = .{
+            .id = id,
+            .fp64 = fp64,
+            .remaining = remaining - n,
+        } };
+        return pos + if (fp64) n * 8 else n * 4;
     }
 
     /// Deliver as much of an in-progress string/blob payload as `buf` holds,
@@ -731,6 +749,20 @@ inline fn emitFixlenValue(buf: []const u8, pos: usize, fp64: bool, id: Id, visit
     } else {
         const bits = std.mem.readInt(u32, (buf.ptr + pos)[0..4], .little);
         if (comptime @hasDecl(V, "fp32")) visitor.fp32(id, @bitCast(bits));
+    }
+}
+
+/// Push `n` float-array elements to the visitor: as one run if it declares
+/// `fp32Run` / `fp64Run`, one by one otherwise. Caller guarantees the bytes are
+/// present at `wire`, at any alignment.
+inline fn emitFloatRun(comptime T: type, wire: [*]const u8, n: usize, id: Id, visitor: anytype) void {
+    const V = std.meta.Child(@TypeOf(visitor));
+    const one = if (T == f64) "fp64" else "fp32";
+    const run: []const [@sizeOf(T)]u8 = @as([*]const [@sizeOf(T)]u8, @ptrCast(wire))[0..n];
+    if (comptime @hasDecl(V, one ++ "Run")) {
+        @field(V, one ++ "Run")(visitor, id, run);
+    } else if (comptime @hasDecl(V, one)) {
+        for (run) |*e| @field(V, one)(visitor, id, @bitCast(std.mem.readInt(wire_floats.Bits(T), e, .little)));
     }
 }
 

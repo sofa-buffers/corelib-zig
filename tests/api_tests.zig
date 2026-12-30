@@ -135,10 +135,14 @@ test "sofab.arrays is the closed set of helpers generated code calls (§6.1)" {
     // no container operation to ride: a generated `fixlenBegin` bounds a string
     // or blob element's index at the LENGTH word, where a message that ends
     // right there must still be INVALID rather than INCOMPLETE (§5.2).
+    //
+    // `overCount`, `putRun` and `reserveRunRow` are the float half: a float array
+    // arrives in runs, so its count is checked at the header and its storage is
+    // allocated with the first run.
     inline for (.{
         "putGrowing",   "putChecked", "at",          "Bound",
         "overIndex",    "placeElem",  "reserveElem", "reserveRow",
-        "allocCounted",
+        "allocCounted", "overCount",  "putRun",      "reserveRunRow",
     }) |name| {
         try std.testing.expect(@hasDecl(sofab.arrays, name));
     }
@@ -149,7 +153,7 @@ test "sofab.arrays is the closed set of helpers generated code calls (§6.1)" {
         "put",            "trimTail",     "last",          "allocCapped",
         "ARRAY_INIT_CAP", "grow",         "allocN",        "setElem",
         "growCapped",     "allocNCapped", "setElemCapped", "growTo",
-        "allocExact",     "overCount",
+        "allocExact",
     }) |name| {
         try std.testing.expect(!@hasDecl(sofab.arrays, name));
     }

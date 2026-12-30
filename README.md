@@ -68,7 +68,7 @@ suite. Nothing is pulled into downstream builds.
 | Streaming **in** | `IStream.feed` takes arbitrarily small chunks and suspends/resumes at any byte boundary; string/blob payloads are delivered incrementally. |
 | Zero unnecessary copies | `decode` parses straight from the input buffer, handing string/blob fields to the visitor as callback-scoped slices; `feed` copies only the few bytes of the one small item that straddles a chunk boundary — once that item is complete the rest of the chunk is parsed in place, at full contiguous speed. |
 | No allocation | The codec is allocator-free — not just the hot path. Encoder state is a struct over your buffer (plus the inline sequence hold-back run, see below); the decoder's only memory is a fixed 64-byte carry buffer. Only the `sofab.arrays` helpers for dynamically sized arrays take an allocator, and only as a parameter. |
-| Raw speed | Unchecked pointer-advancing varint encode *and* decode once bounds are guaranteed, bulk `@memcpy`, vectorized float-array copies and native little-endian float loads, comptime-monomorphized visitor dispatch, **inline field writers** (a generated `serialize()` pays no call per field), `@branchHint(.cold)` on the drain path and on the chunk-boundary stitch, ReleaseFast shipping profile. |
+| Raw speed | Unchecked pointer-advancing varint encode *and* decode once bounds are guaranteed, bulk `@memcpy`, vectorized float-array copies, float arrays decoded as one block copy, comptime-monomorphized visitor dispatch, **inline field writers** (a generated `serialize()` pays no call per field), `@branchHint(.cold)` on the drain path and on the chunk-boundary stitch, ReleaseFast shipping profile. |
 | Type safety | Wire types and value widths live in the type system; array element widths are comptime-checked, so an invalid element type is a compile error. |
 | Cross-language compatibility | The shared `assets/test_vectors.json` is replayed — the same bytes every other port produces — plus a big-endian (s390x) CI leg. |
 
@@ -190,6 +190,18 @@ _ = try sofab.decode(message, &sink); // .complete at a clean message boundary
 // sink.a == 42, sink.b == -7, sink.s[0..sink.s_len] == "hi"
 ```
 
+**Float arrays: declare `fp32Run` / `fp64Run` to get them in blocks.** The elements
+of a float array then arrive as slices of their little-endian wire bytes, as many
+at once as the chunk holds, and none of them through `fp32` / `fp64`.
+`FixedArray.pushRun` and `arrays.putRun` store such a run with one block copy.
+Without the declaration each element is one `fp32` / `fp64` call.
+
+```zig
+pub fn fp32Run(self: *@This(), id: sofab.Id, run: []const [4]u8) void {
+    if (id == 4) self.levels.pushRun(run, &self.invalid); // levels: sofab.FixedArray(f32, 64)
+}
+```
+
 **Nested scopes: declaring `sequenceBegin` is what opts you in.** Every sequence
 opens a **fresh id namespace** — a child's `id 1` is unrelated to the enclosing
 scope's `id 1`. A visitor that declares no `sequenceBegin` has the decoder
@@ -253,8 +265,8 @@ the caps come from the sofabgen config, and each is a number the caller supplies
 for one call. Every comparison runs **here**, at the header that announces the
 size and before anything is sized from it. The **array** cap rides into
 `sofab.arrays` as `Bound.receiver`, compared at the count or element index by
-whichever of `overIndex`, `placeElem`, `reserveElem`, `reserveRow` and
-`allocCounted` the field's shape calls; the **string** and **blob** caps go to
+whichever of `overIndex`, `overCount`, `placeElem`, `reserveElem`,
+`reserveRow`, `reserveRunRow` and `allocCounted` the field's shape calls; the **string** and **blob** caps go to
 `sofab.PayloadAcc.beginCapped`, at the payload's announced length, and to
 `takeCapped` again ahead of the copy or the stitch that would otherwise commit
 it. The announced length is the point that matters, because a message may
