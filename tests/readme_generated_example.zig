@@ -4,13 +4,13 @@
 //! it stands today, and §9.5 requires the generator section to show the one-shot
 //! `encode()` / `decode()` helpers **and** the streaming `serialize` /
 //! `decoder()` path (§6.1.1). The README's section is not a hand-written
-//! stand-in: it is the Zig backend's real output for a two-field schema
+//! invention: it is the Zig backend's output for a two-field schema
 //!
 //!     messages: { point: { payload: { x: {id: 1, type: i32},
 //!                                     y: {id: 2, type: i32} } } }
 //!
-//! trimmed to the parts that schema uses (doc comments, array/string machinery
-//! and the location stack elided) and reflowed by `zig fmt`.
+//! shortened (doc comments, default handling, the array and string callbacks
+//! and the location stack left out) and formatted by `zig fmt`.
 //!
 //! This file holds that same code and exercises it, so the documented surface
 //! is compiled against the corelib rather than asserted in prose. `readme_tests`
@@ -22,8 +22,7 @@
 const std = @import("std");
 const sofab = @import("sofab");
 
-/// The corelib baseline plus IncompleteMessage: for a one-shot decode over a
-/// whole buffer, a trailing .incomplete means the message was truncated.
+/// The errors of the corelib, and the one for a truncated message.
 pub const DecodeError = sofab.Error || error{IncompleteMessage};
 
 /// A 2D point.
@@ -34,77 +33,64 @@ pub const Point = struct {
     /// Worst-case encoded size of this message, derived from the schema.
     pub const MAX_SIZE: usize = 12;
 
-    /// Streaming out: write this value's fields into any OStream.
+    /// Streaming out: write the fields into any OStream.
     pub fn serialize(self: *const Point, os: *sofab.OStream) sofab.Error!void {
         if (self.x != 0) try os.writeSigned(1, self.x);
         if (self.y != 0) try os.writeSigned(2, self.y);
     }
 
-    /// One-shot: `serialize` into a scratch buffer drained by a growing sink.
+    /// One-shot: a buffer of MAX_SIZE bytes, trimmed to the bytes written.
     pub fn encode(self: *const Point, alloc: std.mem.Allocator) (sofab.Error || std.mem.Allocator.Error)![]u8 {
-        var sink: _EncodeSink = .{ .alloc = alloc };
-        var scratch: [512]u8 = undefined;
-        var os = sofab.OStream.initFlush(&scratch, 0, &sink, _EncodeSink.push);
+        const buf = try alloc.alloc(u8, MAX_SIZE);
+        errdefer alloc.free(buf);
+        var os = sofab.OStream.init(buf);
         try self.serialize(&os);
-        _ = os.flush();
-        if (sink.failed) return error.OutOfMemory;
-        return sink.list.toOwnedSlice(alloc);
+        return alloc.realloc(buf, os.bytesUsed());
     }
 
-    /// One-shot: the generated visitor driven over one whole buffer. Zero-copy —
-    /// string/blob fields would borrow from `data`; truncated input fails with
-    /// error.IncompleteMessage, malformed input with error.InvalidMessage.
+    /// One-shot: strings, blobs and arrays would be copied into `alloc`.
     pub fn decode(alloc: std.mem.Allocator, data: []const u8) DecodeError!Point {
         var m: Point = .{};
-        var v: _dec_Point = .{ .m = &m, .alloc = alloc };
+        var v: _Point__Visitor = .{ .m = &m, .alloc = alloc };
         const st = try sofab.decode(data, &v);
         if (v.inv) return error.InvalidMessage;
         if (st == .incomplete) return error.IncompleteMessage;
         return m;
     }
 
-    /// Incremental decoder: hold one and feed the message as bytes arrive.
-    /// Unlike decode(), this path COPIES every string and blob into `alloc`.
     pub const Decoder = struct {
         is: sofab.IStream = sofab.IStream.init(),
-        v: _dec_Point,
-        last: sofab.Status = .complete, // what the last feed answered
+        v: _Point__Visitor,
 
-        /// Feed the next chunk, of any size. `.complete` means the bytes ended
-        /// on a field boundary, `.incomplete` mid-field — neither answers
-        /// whether the MESSAGE is done.
+        /// Feed the next chunk, of any size.
         pub fn feed(self: *Decoder, chunk: []const u8) DecodeError!sofab.Status {
             const st = try self.is.feed(chunk, &self.v);
             if (self.v.inv) return error.InvalidMessage;
-            self.last = st;
             return st;
         }
 
-        /// Declare end-of-input: a stream that ended mid-field fails here.
-        /// The corelib publishes the outcome once, through `feed`, so this
-        /// layer keeps what `feed` last answered rather than asking again.
-        pub fn finish(self: *const Decoder) DecodeError!void {
-            if (self.last == .incomplete) return error.IncompleteMessage;
+        /// End of input: a message that stops inside a field fails here.
+        pub fn finish(self: *Decoder) DecodeError!void {
+            if (self.v.inv) return error.InvalidMessage;
+            const st = try self.is.feed(&.{}, &self.v);
+            if (st == .incomplete) return error.IncompleteMessage;
         }
     };
 
     /// Streaming in: an incremental decoder filling `out`.
     pub fn decoder(out: *Point, alloc: std.mem.Allocator) Decoder {
-        return .{ .v = .{ .m = out, .alloc = alloc, .own = true } };
+        out.* = .{};
+        return .{ .v = .{ .m = out, .alloc = alloc } };
     }
 };
 
-/// The `deserialize` half of §6.1.1: the per-field hook the corelib's decoder
-/// calls. A schema with arrays, strings or nested sequences also gets
-/// `arrayBegin`, a payload reassembler and a `sequenceBegin`/`sequenceEnd`
-/// location stack here.
-const _dec_Point = struct {
+/// The callbacks of the decoder.
+const _Point__Visitor = struct {
     m: *Point,
     alloc: std.mem.Allocator,
-    own: bool = false, // copy payloads instead of borrowing (streaming path)
-    inv: bool = false, // a value outside its schema bound -> INVALID
+    inv: bool = false, // a value outside its schema limit
 
-    pub fn signed(self: *_dec_Point, id: sofab.Id, value: sofab.Signed) void {
+    pub fn signed(self: *_Point__Visitor, id: sofab.Id, value: sofab.Signed) void {
         switch (id) {
             1 => {
                 if (value < -2147483648 or value > 2147483647) {
@@ -122,19 +108,6 @@ const _dec_Point = struct {
             },
             else => {},
         }
-    }
-};
-
-/// Flush sink behind encode(): drains the OStream scratch into a byte list.
-const _EncodeSink = struct {
-    alloc: std.mem.Allocator,
-    list: std.ArrayList(u8) = .empty,
-    failed: bool = false,
-    fn push(ctx: ?*anyopaque, data: []const u8) void {
-        const self: *_EncodeSink = @ptrCast(@alignCast(ctx.?));
-        self.list.appendSlice(self.alloc, data) catch {
-            self.failed = true;
-        };
     }
 };
 
